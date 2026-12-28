@@ -221,3 +221,9 @@ install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/LapislazuliConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Lapislazuli
 )
+
+option(LAPISLAZULI_DESKTOP "Build the desktop display-list helper" ON)
+if(LAPISLAZULI_DESKTOP)
+    add_executable(lapis-render desktop/renderer.cpp)
+    target_link_libraries(lapis-render PRIVATE lapislazuli_render)
+endif()
