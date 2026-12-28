@@ -76,7 +76,10 @@ The HTML, CSS, and layout modules now have additional tested behavior:
 
 - Attribute-presence selectors such as `[disabled]`.
 - Exact attribute-value selectors such as `[data-kind="primary"]`.
-- Attribute selectors contribute to selector specificity.
+- Case-sensitive prefix, suffix, substring, word and language matches (`^=`, `$=`, `*=`, `~=`, `|=`). Attribute flags are not supported.
+- Adjacent and general siblings (`+`, `~`) ignore intervening text nodes.
+- Structural pseudo-classes `:root`, `:first-child`, `:last-child` and `:only-child`.
+- Attribute selectors and these pseudo-classes each contribute class-level specificity.
 
 ### Layout
 

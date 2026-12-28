@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "lapislazuli/css/css_engine.hpp"
 #include <algorithm>
 #include <cctype>
@@ -20,22 +21,113 @@ bool simpleMatch(const SimpleSelector&s,const dom::Element&e){
  if(!s.tag.empty()&&s.tag!="*"&&s.tag!=e.name())return false;
  if(!s.id.empty()){auto*v=e.getAttribute("id");if(!v||*v!=s.id)return false;}
  for(const auto&c:s.classes)if(!hasClass(e,c))return false;
- for(const auto&a:s.attributes){auto*v=e.getAttribute(a.name);if(!v)return false;if(a.match==AttributeMatch::Exact&&*v!=a.value)return false;}
+ for (const auto& a : s.attributes) {
+     const auto* value = e.getAttribute(a.name);
+     if (!value) return false;
+     const auto& key = a.value;
+     if (key.empty() && (a.match == AttributeMatch::Prefix ||
+         a.match == AttributeMatch::Suffix || a.match == AttributeMatch::Substring)) return false;
+     switch (a.match) {
+         case AttributeMatch::Exists: break;
+         case AttributeMatch::Exact: if (*value != key) return false; break;
+         case AttributeMatch::Prefix: if (!value->starts_with(key)) return false; break;
+         case AttributeMatch::Suffix: if (!value->ends_with(key)) return false; break;
+         case AttributeMatch::Substring: if (value->find(key) == std::string::npos) return false; break;
+         case AttributeMatch::Dash: if (*value != key && !value->starts_with(key + "-")) return false; break;
+         case AttributeMatch::Word: {
+             const auto tokens = words(*value);
+             if (std::find(tokens.begin(), tokens.end(), key) == tokens.end()) return false;
+             break;
+         }
+     }
+ }
+ if (!s.pseudo_classes.empty()) {
+     bool first = true, last = true, seen = false;
+     if (auto* parent = e.parent()) {
+         for (const auto& node : parent->children()) {
+             if (node.get() == &e) seen = true;
+             else if (node->type() == dom::NodeType::Element) {
+                 if (seen) { last = false; break; }
+                 first = false;
+             }
+         }
+     }
+     for (const auto& name : s.pseudo_classes) {
+         if (name == "first-child" && !first) return false;
+         if (name == "last-child" && !last) return false;
+         if (name == "only-child" && !(first && last)) return false;
+         if (name == "root" && (!e.parent() || e.parent()->type() != dom::NodeType::Document)) return false;
+     }
+ }
  return true;
 }
-bool matchAt(const Selector&s,std::size_t i,const dom::Element&e){if(!simpleMatch(s.parts[i],e))return false;if(i==0)return true;auto*p=e.parent();if(s.combinators[i-1]==Combinator::Child)return p&&p->type()==dom::NodeType::Element&&matchAt(s,i-1,static_cast<const dom::Element&>(*p));while(p){if(p->type()==dom::NodeType::Element&&matchAt(s,i-1,static_cast<const dom::Element&>(*p)))return true;p=p->parent();}return false;}
+
+// Walk right to left. Deduplicate candidates so repeated sibling and
+// descendant combinators cannot recursively revisit the same subproblem.
+bool matchSelector(const Selector& selector, const dom::Element& element) {
+    if (selector.parts.empty() || selector.combinators.size() != selector.parts.size()-1) return false;
+    using Elements = std::unordered_set<const dom::Element*>;
+    Elements current{&element};
+    for (auto i = selector.parts.size(); i-- > 0;) {
+        Elements next;
+        for (auto* candidate : current) {
+            if (!simpleMatch(selector.parts[i], *candidate)) continue;
+            if (!i) return true;
+            auto* parent = candidate->parent();
+            if (!parent) continue;
+            const auto op = selector.combinators[i-1];
+            if (op == Combinator::Adjacent || op == Combinator::GeneralSibling) {
+                const dom::Element* previous = nullptr;
+                for (const auto& node : parent->children()) {
+                    if (node.get() == candidate) break;
+                    if (node->type() != dom::NodeType::Element) continue;
+                    previous = static_cast<const dom::Element*>(node.get());
+                    if (op == Combinator::GeneralSibling) next.insert(previous);
+                }
+                if (op == Combinator::Adjacent && previous) next.insert(previous);
+            } else {
+                while (parent && parent->type() == dom::NodeType::Element) {
+                    if (!next.insert(static_cast<const dom::Element*>(parent)).second ||
+                        op == Combinator::Child) break;
+                    parent = parent->parent();
+                }
+            }
+        }
+        if (next.empty()) return false;
+        current.swap(next);
+    }
+    return false;
+}
 void expandFour(const std::string&prop,const std::string&value,std::vector<Declaration>&out,bool important){auto v=words(value);if(v.empty()||v.size()>4)return;auto t=v[0],r=v.size()>1?v[1]:t,b=v.size()>2?v[2]:t,l=v.size()>3?v[3]:r;out.push_back({prop+"-top",t,important});out.push_back({prop+"-right",r,important});out.push_back({prop+"-bottom",b,important});out.push_back({prop+"-left",l,important});}
 std::vector<Declaration> parseDeclarations(const std::vector<Token>&t,std::size_t p,std::size_t end){std::vector<Declaration>out;while(p<end){while(p<end&&(t[p].type==TokenType::Whitespace||t[p].type==TokenType::Semicolon))++p;if(p>=end)break;if(t[p].type!=TokenType::Ident){while(p<end&&t[p].type!=TokenType::Semicolon)++p;continue;}auto prop=lower(t[p++].text);while(p<end&&t[p].type==TokenType::Whitespace)++p;if(p>=end||t[p].type!=TokenType::Colon){while(p<end&&t[p].type!=TokenType::Semicolon)++p;continue;}++p;std::string value;int depth=0;while(p<end){auto k=t[p].type;if(k==TokenType::OpenBrace)++depth;if(k==TokenType::CloseBrace&&depth)--depth;if(k==TokenType::Semicolon&&!depth)break;value+=t[p++].text;}if(p<end&&t[p].type==TokenType::Semicolon)++p;value=trim(value);bool important=false;auto bang=value.rfind('!');if(bang!=std::string::npos&&lower(trim(value.substr(bang+1)))=="important"){important=true;value=trim(value.substr(0,bang));}if(value.empty())continue;if(prop=="margin"||prop=="padding"||prop=="border-width")expandFour(prop=="border-width"?"border":prop,value,out,important);else if(prop=="border"){for(auto&w:words(value))if(parseLength(w)){expandFour("border",w,out,important);break;}out.push_back({prop,value,important});}else out.push_back({prop,value,important});}return out;}
 bool compound(const std::vector<Token>&t,std::size_t&p,std::size_t end,SimpleSelector&s){bool used=false;if(p<end&&t[p].type==TokenType::Ident){s.tag=lower(t[p++].text);used=true;}else if(p<end&&t[p].type==TokenType::Delim&&t[p].text=="*"){s.tag="*";++p;used=true;}while(p<end){if(t[p].type==TokenType::Hash){s.id=t[p++].text.substr(1);used=true;}else if(t[p].type==TokenType::Dot){++p;if(p>=end||t[p].type!=TokenType::Ident)return false;s.classes.push_back(t[p++].text);used=true;}
+else if (t[p].type == TokenType::Colon) {
+    if (++p >= end || t[p].type != TokenType::Ident) return false;
+    auto name = lower(t[p++].text);
+    if (name != "first-child" && name != "last-child" &&
+        name != "only-child" && name != "root") return false;
+    s.pseudo_classes.push_back(std::move(name));
+    used = true;
+}
 else if(t[p].type==TokenType::SquareOpen){
  ++p;while(p<end&&t[p].type==TokenType::Whitespace)++p;
  if(p>=end||t[p].type!=TokenType::Ident)return false;
  AttributeSelector a;a.name=lower(t[p++].text);
  while(p<end&&t[p].type==TokenType::Whitespace)++p;
+ if (p < end && t[p].type == TokenType::Delim) {
+     const auto& op = t[p++].text;
+     if (op == "^") a.match = AttributeMatch::Prefix;
+     else if (op == "$") a.match = AttributeMatch::Suffix;
+     else if (op == "*") a.match = AttributeMatch::Substring;
+     else if (op == "~") a.match = AttributeMatch::Word;
+     else if (op == "|") a.match = AttributeMatch::Dash;
+     else return false;
+     if (p >= end || t[p].type != TokenType::Equals) return false;
+ } else if (p < end && t[p].type == TokenType::Equals) a.match = AttributeMatch::Exact;
  if(p<end&&t[p].type==TokenType::Equals){
   ++p;while(p<end&&t[p].type==TokenType::Whitespace)++p;
   if(p>=end||(t[p].type!=TokenType::Ident&&t[p].type!=TokenType::String&&t[p].type!=TokenType::Hash))return false;
-  a.match=AttributeMatch::Exact;a.value=t[p++].text;
+  a.value=t[p++].text;
   if(a.value.size()>=2&&((a.value.front()=='"'&&a.value.back()=='"')||(a.value.front()==static_cast<char>(39)&&a.value.back()==static_cast<char>(39))))a.value=a.value.substr(1,a.value.size()-2);
   else if(!a.value.empty()&&a.value.front()=='#')a.value.erase(a.value.begin());
  }else if(p<end&&t[p].type!=TokenType::SquareClose)return false;
@@ -43,7 +135,9 @@ else if(t[p].type==TokenType::SquareOpen){
  if(p>=end||t[p].type!=TokenType::SquareClose)return false;
  ++p;s.attributes.push_back(std::move(a));used=true;
 }else break;}return used;}
-std::vector<Selector> selectorList(const std::vector<Token>&t,std::size_t p,std::size_t end){std::vector<Selector>out;while(p<end){while(p<end&&t[p].type==TokenType::Whitespace)++p;Selector s;SimpleSelector first;if(!compound(t,p,end,first)){while(p<end&&t[p].type!=TokenType::Comma)++p;if(p<end)++p;continue;}s.parts.push_back(std::move(first));bool valid=true;while(p<end){bool space=false;while(p<end&&t[p].type==TokenType::Whitespace){space=true;++p;}if(p>=end||t[p].type==TokenType::Comma)break;Combinator c=Combinator::Descendant;if(t[p].type==TokenType::Greater){c=Combinator::Child;++p;while(p<end&&t[p].type==TokenType::Whitespace)++p;}else if(!space){valid=false;break;}SimpleSelector next;if(!compound(t,p,end,next)){valid=false;break;}s.combinators.push_back(c);s.parts.push_back(std::move(next));}if(valid)out.push_back(std::move(s));while(p<end&&t[p].type!=TokenType::Comma)++p;if(p<end)++p;}return out;}
+std::vector<Selector> selectorList(const std::vector<Token>&t,std::size_t p,std::size_t end){std::vector<Selector>out;while(p<end){while(p<end&&t[p].type==TokenType::Whitespace)++p;Selector s;SimpleSelector first;if(!compound(t,p,end,first)){while(p<end&&t[p].type!=TokenType::Comma)++p;if(p<end)++p;continue;}s.parts.push_back(std::move(first));bool valid=true;while(p<end){bool space=false;while(p<end&&t[p].type==TokenType::Whitespace){space=true;++p;}if(p>=end||t[p].type==TokenType::Comma)break;Combinator c=Combinator::Descendant;if(t[p].type==TokenType::Greater || t[p].text=="+" || t[p].text=="~"){
+ c = t[p].text=="+" ? Combinator::Adjacent :
+     t[p].text=="~" ? Combinator::GeneralSibling : Combinator::Child;++p;while(p<end&&t[p].type==TokenType::Whitespace)++p;}else if(!space){valid=false;break;}SimpleSelector next;if(!compound(t,p,end,next)){valid=false;break;}s.combinators.push_back(c);s.parts.push_back(std::move(next));}if(valid)out.push_back(std::move(s));while(p<end&&t[p].type!=TokenType::Comma)++p;if(p<end)++p;}return out;}
 struct Winner{std::string value;bool important=false;unsigned specificity=0;std::size_t order=0;bool set=false;};
 void apply(std::unordered_map<std::string,Winner>&w,const Declaration&d,unsigned spec,std::size_t order){auto&c=w[d.property];auto a=std::tuple{d.important,spec,order},b=std::tuple{c.important,c.specificity,c.order};if(!c.set||a>=b)c={d.value,d.important,spec,order,true};}
 bool inherited(std::string_view p){static constexpr std::string_view names[]={"color","cursor","direction","font-family","font-size","font-style","font-weight","letter-spacing","line-height","text-align","text-indent","text-transform","visibility","white-space","word-spacing"};return std::find(std::begin(names),std::end(names),p)!=std::end(names);}
@@ -124,8 +218,8 @@ std::vector<Token> Tokenizer::tokenize(std::string_view source) const {
     tokens.push_back({TokenType::End, {}, source.size()});
     return tokens;
 }
-bool Selector::matches(const dom::Element&e)const{return !parts.empty()&&matchAt(*this,parts.size()-1,e);}
-unsigned Selector::specificity()const noexcept{unsigned ids=0,classes=0,tags=0;for(auto&p:parts){if(!p.id.empty())++ids;classes+=unsigned(p.classes.size()+p.attributes.size());if(!p.tag.empty()&&p.tag!="*")++tags;}return ids*10000u+classes*100u+tags;}
+bool Selector::matches(const dom::Element&e)const{return matchSelector(*this,e);}
+unsigned Selector::specificity()const noexcept{unsigned ids=0,classes=0,tags=0;for(auto&p:parts){if(!p.id.empty())++ids;classes+=unsigned(p.classes.size()+p.attributes.size()+p.pseudo_classes.size());if(!p.tag.empty()&&p.tag!="*")++tags;}return ids*10000u+classes*100u+tags;}
 StyleSheet Parser::parse(std::string_view s)const{auto t=Tokenizer{}.tokenize(s);StyleSheet sheet;std::size_t p=0,order=0;while(p<t.size()&&t[p].type!=TokenType::End){while(p<t.size()&&(t[p].type==TokenType::Whitespace||t[p].type==TokenType::Semicolon))++p;if(p>=t.size()||t[p].type==TokenType::End)break;auto sb=p;while(p<t.size()&&t[p].type!=TokenType::OpenBrace&&t[p].type!=TokenType::End)++p;if(p>=t.size()||t[p].type!=TokenType::OpenBrace)break;auto se=p++;auto db=p;while(p<t.size()&&t[p].type!=TokenType::CloseBrace&&t[p].type!=TokenType::End)++p;auto de=p;if(p<t.size()&&t[p].type==TokenType::CloseBrace)++p;Rule r;r.selectors=selectorList(t,sb,se);r.declarations=parseDeclarations(t,db,de);r.source_order=order++;if(!r.selectors.empty()&&!r.declarations.empty())sheet.rules_.push_back(std::move(r));}return sheet;}
 const std::string* ComputedStyle::get(std::string_view p)const noexcept{auto i=properties_.find(std::string(p));return i==properties_.end()?nullptr:&i->second;}
 bool ComputedStyle::contains(std::string_view p)const noexcept{return get(p)!=nullptr;}

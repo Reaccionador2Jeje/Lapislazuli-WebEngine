@@ -18,9 +18,12 @@ int main() {
  title->setAttribute("class","title");
  card->appendChild(std::move(title));
  body->appendChild(std::move(card));
+ body->appendChild(d.createTextNode("  "));
  auto tagged=d.createElement("button");
  tagged->setAttribute("data-kind","primary");
  tagged->setAttribute("disabled","");
+ tagged->setAttribute("lang","es-CL");
+ auto* button = tagged.get();
  body->appendChild(std::move(tagged));
  auto sized=d.createElement("section");
  sized->setAttribute("class","sized");
@@ -64,5 +67,23 @@ int main() {
  assert(box.height.value==120&&box.height.unit==css::LengthUnit::Px);
  assert(box.margin.left.value==4&&box.margin.right.value==2);
  assert(box.box_sizing=="border-box");
+ auto structural = css::Parser{}.parse(R"(
+     :root > body:only-child > div:first-child + button { width: 42px }
+     div~section:last-child { height: 30px }
+     div + section, button:only-child, button:first-child, button:last-child { invalid: yes }
+     [data-kind^="pri"][data-kind$=ary][data-kind*=ima][lang|=es] { color: olive }
+     [class~=featured] + button { padding: 7px }
+     [class~=feat] + button, [lang|=e], [data-kind^=""], [data-kind$=""], [lang*=""] { invalid: yes }
+     button { width: 1px }
+ )");
+ auto styled = resolver.computeTree(d, {&structural});
+ assert(styled.at(button).length("width").value().value == 42);
+ assert(styled.at(button).length("padding-left").value().value == 7);
+ assert(*styled.at(button).get("color") == "olive");
+ assert(styled.at(sizedPtr).length("height").value().value == 30);
+ assert(!styled.at(button).contains("invalid") && !styled.at(sizedPtr).contains("invalid"));
+ assert(css::Parser{}.parse("button:first-child{x:y}").rules()[0].selectors[0].specificity() == 101);
+ for (auto bad : {"div +", "button:unknown", "[lang^]", "[lang~=]", "div ~ + button"})
+     assert(css::Parser{}.parse(std::string(bad) + "{x:y}").rules().empty());
  std::cout << "CSS values, inheritance, box model, and cascade tests passed.\n";
 }
