@@ -1,5 +1,25 @@
 # Lapislazuli WebEngine
 
+
+## Experimental desktop browser (Linux)
+
+On Debian/Ubuntu install `g++ python3 python3-tk`, then run
+`sh desktop/run.sh` from the checkout. The first start builds a C++20 helper.
+No CMake, Chromium, WebKit or external browser process is needed.
+Alternatively build the CMake target `lapis-render` in `build/` and run
+`python3 desktop/browser.py`. Optional first argument: a full HTTP(S) URL.
+Use Ctrl+O for local HTML, Ctrl+L for the address, Alt+Left/Right for history,
+and F5 to reload. The home page includes an offline selector demo.
+
+Tk paints the native Lapislazuli display list and handles window events.
+Python urllib handles HTTP(S). Only embedded and inline CSS are applied.
+Images are placeholders. No external stylesheets, JavaScript, forms, downloads,
+persistent cookies or tabs. Text measurement and wrapping are approximate.
+Pages are limited to 2 MiB. The helper is a separate process with an eight-second
+render timeout, **not a security sandbox**. Use trusted test documents only.
+
+Run `python3 desktop/test_browser.py -v` after building. With an X display
+the suite also opens a window and exercises link clicks, history and reload.
 **An independent, open web-engine project by AtDev Dev.**
 
 Lapislazuli WebEngine aims to give browser developers a modular foundation for building new browsing experiences. It is intended for independent developers, small teams, experimental browsers, and established projects that need an engine they can study, adapt, and integrate.
